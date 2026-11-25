@@ -88,6 +88,7 @@ const hillshadeUniformValues = (
     }
 
     const illumination = layer.getIlluminationProperties();
+    if (layer.usesEsriHillshade()) method = 5;
 
     for (let i = 0; i < illumination.directionRadians.length; i++) {
         // modify azimuthal angle by map rotation if light is anchored at the viewport

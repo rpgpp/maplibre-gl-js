@@ -38,6 +38,13 @@ export class HillshadeStyleLayer extends StyleLayer {
         return {directionRadians, altitudeRadians, shadowColor, highlightColor};
     }
 
+    /** Selects the six-direction relief overlay when layer metadata sets `hxgis:hillshade-style` to `esri`. */
+    usesEsriHillshade(): boolean {
+        const metadata = this.metadata;
+        return typeof metadata === 'object' && metadata !== null &&
+            'hxgis:hillshade-style' in metadata && metadata['hxgis:hillshade-style'] === 'esri';
+    }
+
     hasOffscreenPass(): boolean {
         return this.paint.get('hillshade-exaggeration') !== 0 && !this.isHidden();
     }

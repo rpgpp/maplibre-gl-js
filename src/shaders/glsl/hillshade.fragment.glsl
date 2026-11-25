@@ -17,6 +17,7 @@ uniform vec4 u_highlights[NUM_ILLUMINATION_SOURCES];
 #define IGOR 2
 #define MULTIDIRECTIONAL 3
 #define BASIC 4
+#define ESRI 5
 
 float get_aspect(vec2 deriv)
 {
@@ -36,6 +37,28 @@ void igor_hillshade(vec2 deriv)
     float shadow_strength = slope_stength * aspect_strength;
     float highlight_strength = slope_stength * (1.0-aspect_strength);
     fragColor = u_shadows[0] * shadow_strength + u_highlights[0] * highlight_strength;
+}
+
+// Six 45-degree lights centered on the first azimuth. Dividing Lambert lighting
+// by its flat-ground value at a 45-degree zenith makes both slope terms unit-weighted.
+void esri_hillshade(vec2 deriv)
+{
+    float slope = atan(0.625 * length(deriv));
+    float aspect = get_aspect(deriv);
+    float cosSlope = cos(slope);
+    float sinSlope = sin(slope);
+    float illumination = 0.0;
+    for (int i = 0; i < 6; i++) {
+        float azimuth = u_azimuths[0] + (float(i) - 2.5) * PI / 4.0;
+        illumination += max(0.0, cosSlope + sinSlope * cos(azimuth - aspect));
+    }
+    illumination = clamp(illumination / 6.0, 0.0, 1.0);
+
+    float darkness = pow(1.0 - illumination, mix(1.2, 0.65, u_exaggeration));
+    float strength = clamp(2.0 * u_exaggeration, 0.0, 1.0);
+    float fade = smoothstep(0.15, 0.7, slope);
+    float opacity = min(darkness * strength * mix(3.5, 1.4, fade), mix(1.0, 0.7, fade));
+    fragColor = mix(u_shadows[0], u_highlights[0], illumination) * opacity;
 }
 
 // MapLibre's legacy hillshade algorithm
@@ -161,7 +184,9 @@ void main() {
 
     vec2 deriv = (pixel.rg - 128.0 / 255.0) * 8.0 / scaleFactor;
 
-    if (u_method == BASIC) {
+    if (u_method == ESRI) {
+        esri_hillshade(deriv);
+    } else if (u_method == BASIC) {
         basic_hillshade(deriv);
     } else if (u_method == COMBINED) {
         combined_hillshade(deriv);
