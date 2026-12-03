@@ -1,7 +1,7 @@
 {
   "name": "maplibre-gl",
   "description": "BSD licensed community fork of mapbox-gl, a WebGL interactive maps library",
-  "version": "6.15.0-hxgis.2",
+  "version": "6.15.0-hxgis.6",
   "publishConfig": {
     "registry": "https://repo.hxgis.com/repository/npm-hosted/",
     "tag": "hxgis"

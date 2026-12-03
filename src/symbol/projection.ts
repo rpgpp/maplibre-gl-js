@@ -236,7 +236,9 @@ export function updateLineLabels(bucket: SymbolBucket,
     const sizeData = isText ? bucket.textSizeData : bucket.iconSizeData;
     const partiallyEvaluatedSize = symbolSize.evaluateSizeForZoom(sizeData, transform.zoom);
 
-    const clippingBuffer: [number, number] = [256 / painter.width * 2 + 1, 256 / painter.height * 2 + 1];
+    const viewportWidth = painter?.width ?? transform.width;
+    const viewportHeight = painter?.height ?? transform.height;
+    const clippingBuffer: [number, number] = [256 / viewportWidth * 2 + 1, 256 / viewportHeight * 2 + 1];
 
     const dynamicLayoutVertexArray = isText ?
         bucket.text.dynamicLayoutVertexArray :
@@ -328,9 +330,9 @@ export function updateLineLabels(bucket: SymbolBucket,
     }
 
     if (isText) {
-        bucket.text.dynamicLayoutVertexBuffer.updateData(dynamicLayoutVertexArray);
+        bucket.text.dynamicLayoutVertexBuffer?.updateData(dynamicLayoutVertexArray);
     } else {
-        bucket.icon.dynamicLayoutVertexBuffer.updateData(dynamicLayoutVertexArray);
+        bucket.icon.dynamicLayoutVertexBuffer?.updateData(dynamicLayoutVertexArray);
     }
 }
 

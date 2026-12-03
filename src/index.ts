@@ -99,6 +99,19 @@ import BasicRenderer, {
     type BasicRendererTextSymbol
 } from './vtrender/BasicRenderer.ts';
 import BasicGlyphProvider, {type BasicGlyphProviderOptions} from './vtrender/BasicGlyphProvider.ts';
+import SymbolEngine, {
+    CesiumSymbolTransform,
+    normalizeSymbolStyle,
+    tileCoordsToECEF,
+    type SymbolEngineAlignment,
+    type SymbolEngineOptions,
+    type ExternalSymbolTileCoord,
+    type ExternalSymbolViewState,
+    type ExtractedPaintChannel,
+    type ExtractedSymbolBucket,
+    type SymbolBucketRenderItem,
+    type SymbolEngineFrameResult
+} from './vtrender/SymbolEngine.ts';
 import {Program} from './webgl/program.ts';
 import {shaders} from './shaders/shaders.ts';
 import * as uniform_binding from './webgl/uniform_binding.ts';
@@ -466,6 +479,18 @@ export {
     EXTENT,
     BasicRenderer,
     BasicGlyphProvider,
+    SymbolEngine,
+    CesiumSymbolTransform,
+    normalizeSymbolStyle,
+    tileCoordsToECEF,
+    type SymbolEngineAlignment,
+    type SymbolEngineOptions,
+    type ExternalSymbolTileCoord,
+    type ExternalSymbolViewState,
+    type ExtractedPaintChannel,
+    type ExtractedSymbolBucket,
+    type SymbolBucketRenderItem,
+    type SymbolEngineFrameResult,
     type BasicGlyphProviderOptions,
     type BasicRendererColor,
     type BasicRendererGlyph,
