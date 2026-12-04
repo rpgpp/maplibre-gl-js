@@ -73,6 +73,12 @@ describe('SymbolEngine normalizeSymbolStyle', () => {
             ]
         };
 
+        const full = normalizeSymbolStyle(style, {symbolMode: 'full', baseURL: 'https://example.org/maps/style.json'});
+        expect(full.sprite).toBe('https://example.org/maps/sprites/sprite');
+        expect(full.layers.map(layer => layer.id)).toEqual(['icon-only', 'place-city', 'road-label']);
+        expect(full.layers[1].layout).toEqual(style.layers[4].layout);
+        expect(full.layers[1].paint).toEqual(style.layers[4].paint);
+
         const result = normalizeSymbolStyle(style, {
             baseURL: 'https://assets.example.com/styles/bright.json',
             customFontScale: 1.25,

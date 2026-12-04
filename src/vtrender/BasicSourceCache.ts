@@ -169,7 +169,7 @@ class BasicSourceCache extends Evented {
     /** Releases tiles held only for symbol fading. */
     releaseSymbolFadeTiles(): void {
         for (const tile of Object.values(this._tilesInUse)) {
-            if (tile.holdingForFade()) this.releaseTile(tile);
+            if (tile.holdingForSymbolFade()) this.releaseTile(tile);
         }
     }
 

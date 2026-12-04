@@ -63,6 +63,7 @@ export type SymbolEngineAlignment = 'auto' | 'map' | 'viewport';
 
 export type SymbolEngineOptions = {
     style: string | StyleSpecification;
+    symbolMode?: 'text' | 'full';
     styleBaseURL?: string;
     transformRequest?: RequestTransformFunction;
     localIdeographFontFamily?: string | false;
@@ -107,6 +108,9 @@ export type ExtractedPaintChannel = {
 
 export type ExtractedSymbolBucket = {
     quadCount: number;
+    sdf?: Uint8Array;
+    /** Per sprite quad: pixelOffset TL/BR and the minimum stretch scale on both axes. */
+    iconFit?: Float32Array;
     /** 12 floats per quad: anchorX, anchorY, tlX, tlY, trX, trY, blX, blY, brX, brY, elevation, aSizeX_aSizeY_packed */
     layout: Float32Array;
     /** 4 uint16 texcoords per quad: tx0, ty0, tx1, ty1 in tile.glyphAtlasImage pixels */
@@ -125,7 +129,8 @@ export type SymbolBucketRenderItem = {
     layerOrder: number;
     tileID: OverscaledTileID;
     tileUid: number;
-    glyphAtlasImage: AlphaImage;
+    kind?: 'text' | 'icon';
+    glyphAtlasImage: Pick<AlphaImage, 'width' | 'height' | 'data'>;
     bucket: SymbolBucket;
     extracted: ExtractedSymbolBucket;
     segments: Segment[];
@@ -200,6 +205,7 @@ function scaleTextSizeValue(value: any, scale: number): any {
 export function normalizeSymbolStyle(
     styleInput: StyleSpecification,
     options: {
+        symbolMode?: 'text' | 'full';
         baseURL?: string;
         customFontScale?: number;
         pitchAlignment?: SymbolEngineAlignment;
@@ -219,11 +225,12 @@ export function normalizeSymbolStyle(
         if (rawLayer.type !== 'symbol') continue;
         const rawLayout = rawLayer.layout ?? {};
         if (rawLayout.visibility === 'none') continue;
-        if (rawLayout['text-field'] === undefined) continue;
+        const full = options.symbolMode === 'full';
+        if (rawLayout['text-field'] === undefined && !(full && rawLayout['icon-image'] !== undefined)) continue;
 
         const layout: Record<string, any> = {};
         for (const [k, v] of Object.entries(rawLayout)) {
-            if (k.startsWith('icon-') || k === 'text-optional') continue;
+            if (!full && (k.startsWith('icon-') || k === 'text-optional')) continue;
             layout[k] = v;
         }
         if (options.pitchAlignment && options.pitchAlignment !== 'auto') {
@@ -238,7 +245,7 @@ export function normalizeSymbolStyle(
 
         const paint: Record<string, any> = {};
         for (const [k, v] of Object.entries(rawLayer.paint ?? {})) {
-            if (k.startsWith('icon-')) continue;
+            if (!full && k.startsWith('icon-')) continue;
             paint[k] = v;
         }
 
@@ -275,6 +282,11 @@ export function normalizeSymbolStyle(
         sources,
         layers: symbolLayers
     };
+    if (options.symbolMode === 'full' && styleInput.sprite) {
+        const resolve = (url: string) => base ? resolveURLPreservingTokens(url, base) : url;
+        normalized.sprite = typeof styleInput.sprite === 'string' ? resolve(styleInput.sprite)
+            : styleInput.sprite.map(entry => ({...entry, url: resolve(entry.url)}));
+    }
     if (typeof styleInput.glyphs === 'string') {
         normalized.glyphs = base ? resolveURLPreservingTokens(styleInput.glyphs, base) : styleInput.glyphs;
     }
@@ -951,16 +963,18 @@ function extractNumberChannel(binder: any, quadCount: number): ExtractedPaintCha
     return {mode: 1, values: out};
 }
 
-function extractBucketData(bucket: SymbolBucket, layerId: string): ExtractedSymbolBucket {
-    const layoutArr = bucket.text.layoutVertexArray;
+function extractBucketData(bucket: SymbolBucket, layerId: string, kind: 'icon' | 'text'): ExtractedSymbolBucket {
+    const layoutArr = bucket[kind].layoutVertexArray;
     const quadCount = (layoutArr.length / 4) | 0;
     const int16 = layoutArr.int16;
     const uint16 = layoutArr.uint16;
     const float32 = layoutArr.float32;
 
+    const sdf = kind === 'icon' ? new Uint8Array(quadCount) : undefined;
+    const iconFit = kind === 'icon' ? new Float32Array(quadCount * 6) : undefined;
     const layout = new Float32Array(quadCount * 12);
     const texCoords = new Uint16Array(quadCount * 4);
-    const sizeMode = bucket.textSizeData.kind;
+    const sizeMode = (kind === 'icon' ? bucket.iconSizeData : bucket.textSizeData).kind;
     const hasSizeAttr = sizeMode === 'source' || sizeMode === 'composite';
     const sizeAttrs = hasSizeAttr ? new Float32Array(quadCount * 2) : undefined;
 
@@ -984,6 +998,16 @@ function extractBucketData(bucket: SymbolBucket, layerId: string): ExtractedSymb
         layout[lo + 8] = int16[o2_3 + 2] / 32;
         layout[lo + 9] = int16[o2_3 + 3] / 32;
         layout[lo + 10] = float32[o4_0 + 6];
+        if (iconFit) {
+            const fit = q * 6;
+            iconFit[fit] = int16[o2_0 + 8] / 16;
+            iconFit[fit + 1] = int16[o2_0 + 9] / 16;
+            iconFit[fit + 2] = int16[o2_3 + 8] / 16;
+            iconFit[fit + 3] = int16[o2_3 + 9] / 16;
+            iconFit[fit + 4] = int16[o2_0 + 10] / 256;
+            iconFit[fit + 5] = int16[o2_0 + 11] / 256;
+        }
+        if (sdf) sdf[q] = uint16[o2_0 + 6] & 1;
         layout[lo + 11] = (uint16[o2_0 + 6] >> 1); // a_size_min (1/128 px)
 
         const to = q * 4;
@@ -998,17 +1022,19 @@ function extractBucketData(bucket: SymbolBucket, layerId: string): ExtractedSymb
         }
     }
 
-    const binders = bucket.text.programConfigurations.get(layerId)?.binders ?? {};
+    const binders = bucket[kind].programConfigurations.get(layerId)?.binders ?? {};
     return {
         quadCount,
+        sdf,
+        iconFit,
         layout,
         texCoords,
         sizeAttrs,
-        fillColor: extractColorChannel(binders['text-color'], quadCount),
-        haloColor: extractColorChannel(binders['text-halo-color'], quadCount),
-        opacity: extractNumberChannel(binders['text-opacity'], quadCount),
-        haloWidth: extractNumberChannel(binders['text-halo-width'], quadCount),
-        haloBlur: extractNumberChannel(binders['text-halo-blur'], quadCount)
+        fillColor: extractColorChannel(binders[`${kind}-color`], quadCount),
+        haloColor: extractColorChannel(binders[`${kind}-halo-color`], quadCount),
+        opacity: extractNumberChannel(binders[`${kind}-opacity`], quadCount),
+        haloWidth: extractNumberChannel(binders[`${kind}-halo-width`], quadCount),
+        haloBlur: extractNumberChannel(binders[`${kind}-halo-blur`], quadCount)
     };
 }
 
@@ -1150,6 +1176,7 @@ function updateVariableAnchorsForTextBucket(
  * Placement/CollisionIndex, and line/variable-anchor projection against an external Cesium camera.
  */
 export class SymbolEngine {
+    static readonly supportsFullSymbols = true;
     readonly transform: CesiumSymbolTransform = new CesiumSymbolTransform();
     readonly readyPromise: Promise<void>;
     private _style!: SymbolStyle;
@@ -1162,10 +1189,11 @@ export class SymbolEngine {
     private _crossSourceCollisions: boolean;
     private _placementRevision = 0;
     private _lastPlacementObj: any;
+    private _lastEye = new Float64Array(3);
     private _lastViewMatrix = new Float64Array(16);
     private _lastViewZoom = NaN;
     private _lastViewPlacementRev = -1;
-    private _extractedBuckets = new WeakMap<SymbolBucket, ExtractedSymbolBucket>();
+    private _extractedBuckets = new WeakMap<object, ExtractedSymbolBucket>();
     private _pickIds = new WeakMap<SymbolBucket, number>();
     private _nextPickId = 1;
     private _pendingTiles = 0;
@@ -1206,6 +1234,7 @@ export class SymbolEngine {
 
         const normalized = normalizeSymbolStyle(rawStyle, {
             baseURL,
+            symbolMode: this._options.symbolMode,
             customFontScale: this._options.customFontScale,
             pitchAlignment: this._options.pitchAlignment,
             rotationAlignment: this._options.rotationAlignment
@@ -1269,13 +1298,7 @@ export class SymbolEngine {
 
     syncVisibleTiles(coords: ExternalSymbolTileCoord[]): void {
         this._visibleCoords = coords;
-        if (!this._ready || this._disposed) return;
-        let pending = 0;
-        for (const tm of Object.values(this._style.tileManagers)) {
-            const cache = tm as unknown as SymbolSourceCache;
-            pending += cache.syncVisibleDisplayTiles(coords, this._fadeDuration).pending;
-        }
-        this._pendingTiles = pending;
+
     }
 
     updateFrame(
@@ -1325,7 +1348,7 @@ export class SymbolEngine {
             this._style._releaseSymbolFadeTiles();
         }
 
-        let viewChanged = forceFullPlacement || zoom !== this._lastViewZoom || this._placementRevision !== this._lastViewPlacementRev;
+        let viewChanged = forceFullPlacement || view.camPosECEF.some((n, i) => n !== this._lastEye[i]) || zoom !== this._lastViewZoom || this._placementRevision !== this._lastViewPlacementRev;
         if (!viewChanged) {
             for (let i = 0; i < 16; i++) {
                 if (view.viewProjMatrixF64[i] !== this._lastViewMatrix[i]) {
@@ -1335,6 +1358,7 @@ export class SymbolEngine {
             }
         }
         if (viewChanged) {
+            this._lastEye.set(view.camPosECEF);
             for (let i = 0; i < 16; i++) this._lastViewMatrix[i] = view.viewProjMatrixF64[i];
             this._lastViewZoom = zoom;
             this._lastViewPlacementRev = this._placementRevision;
@@ -1359,146 +1383,154 @@ export class SymbolEngine {
             const coords = tileManager.getVisibleCoordinates();
             if (!coords.length) continue;
 
-            const opacityProp = layer.paint.get('text-opacity');
-            if (opacityProp.constantOr(1) === 0) continue;
+            const channels = this._options.symbolMode === 'full' ? (['icon', 'text'] as const) : (['text'] as const);
+            for (const kind of channels) {
+                const opacityProp = layer.paint.get(`${kind}-opacity`);
+                if (opacityProp.constantOr(1) === 0) continue;
 
-            const rotationAlignment = layer.layout.get('text-rotation-alignment');
-            const pitchAlignment = layer.layout.get('text-pitch-alignment');
-            const keepUpright = layer.layout.get('text-keep-upright');
-            const translate = layer.paint.get('text-translate');
-            const translateAnchor = layer.paint.get('text-translate-anchor');
-            const hasVariablePlacement = layer._unevaluatedLayout.hasValue('text-variable-anchor')
-                || layer._unevaluatedLayout.hasValue('text-variable-anchor-offset');
-            const heightAnchorGround = layer.layout.get('symbol-height-anchor') === 'ground';
-            const rotateWithMap = rotationAlignment === 'map';
-            const pitchWithMap = pitchAlignment === 'map';
-            const alongLine = rotationAlignment !== 'viewport' && layer.layout.get('symbol-placement') !== 'point';
-            const rotateInShader = rotateWithMap && !pitchWithMap && !alongLine;
+                const rotationAlignment = layer.layout.get(`${kind}-rotation-alignment`);
+                const pitchAlignment = layer.layout.get(`${kind}-pitch-alignment`);
+                const keepUpright = layer.layout.get(`${kind}-keep-upright`);
+                const translate = layer.paint.get(`${kind}-translate`);
+                const translateAnchor = layer.paint.get(`${kind}-translate-anchor`);
+                const hasVariablePlacement = layer._unevaluatedLayout.hasValue('text-variable-anchor')
+                    || layer._unevaluatedLayout.hasValue('text-variable-anchor-offset');
+                const heightAnchorGround = layer.layout.get('symbol-height-anchor') === 'ground';
+                const rotateWithMap = rotationAlignment === 'map';
+                const pitchWithMap = pitchAlignment === 'map';
+                const alongLine = rotationAlignment !== 'viewport' && layer.layout.get('symbol-placement') !== 'point';
+                const rotateInShader = rotateWithMap && !pitchWithMap && !alongLine;
 
-            const haloWidthProp = layer.paint.get('text-halo-width');
-            const hasHalo = haloWidthProp.constantOr(1) !== 0;
-            const hasSortKey = !layer.layout.get('symbol-sort-key').isConstant();
-            const haloWidthConst = haloWidthProp.constantOr(null as any) ?? Infinity;
-            const isGlyphOverlap = (layer.layout.get('text-letter-spacing').constantOr(0) as number) * 24 < 0 || haloWidthConst > 1;
+                const haloWidthProp = layer.paint.get(`${kind}-halo-width`);
+                const hasHalo = haloWidthProp.constantOr(1) !== 0;
+                const hasSortKey = !layer.layout.get('symbol-sort-key').isConstant();
+                const haloWidthConst = haloWidthProp.constantOr(null as any) ?? Infinity;
+                const isGlyphOverlap = (layer.layout.get('text-letter-spacing').constantOr(0) as number) * 24 < 0 || haloWidthConst > 1;
 
-            const fillColorUniform = toStraightColor(layer.paint.get('text-color').constantOr(undefined));
-            const haloColorUniform = toStraightColor(layer.paint.get('text-halo-color').constantOr(undefined));
-            const opacityUniform = Number(opacityProp.constantOr(1));
-            const haloWidthUniform = Number(haloWidthProp.constantOr(0));
-            const haloBlurUniform = Number(layer.paint.get('text-halo-blur').constantOr(0));
+                const fillColorUniform = toStraightColor(layer.paint.get(`${kind}-color`).constantOr(undefined));
+                const haloColorUniform = toStraightColor(layer.paint.get(`${kind}-halo-color`).constantOr(undefined));
+                const opacityUniform = Number(opacityProp.constantOr(1));
+                const haloWidthUniform = Number(haloWidthProp.constantOr(0));
+                const haloBlurUniform = Number(layer.paint.get(`${kind}-halo-blur`).constantOr(0));
 
-            for (const coord of coords) {
-                const tile = tileManager.getTile(coord);
-                if (!tile || !tile.glyphAtlasImage) continue;
-                const bucket = tile.getBucket(layer) as SymbolBucket | undefined;
-                if (!bucket || !bucket.text?.segments.get().length || !bucket.text.hasVisibleVertices) continue;
+                for (const coord of coords) {
+                    const tile = tileManager.getTile(coord);
+                    const atlas = kind === 'icon' ? tile?.imageAtlas?.image : tile?.glyphAtlasImage;
+                    if (!atlas) continue;
+                    const bucket = tile.getBucket(layer) as SymbolBucket | undefined;
+                    if (!bucket || !bucket[kind]?.segments.get().length || !bucket[kind].hasVisibleVertices) continue;
 
-                let extracted = this._extractedBuckets.get(bucket);
-                if (!extracted) {
-                    extracted = extractBucketData(bucket, layer.id);
-                    this._extractedBuckets.set(bucket, extracted);
-                }
-                if (extracted.quadCount === 0) continue;
-
-                let pickId = this._pickIds.get(bucket);
-                if (!pickId) {
-                    pickId = this._nextPickId++;
-                    this._pickIds.set(bucket, pickId);
-                }
-
-                const s = pixelsToTileUnits(tile, 1, zoom);
-                const pitchedLabelPlaneMatrix = getPitchedLabelPlaneMatrix(rotateWithMap, this.transform, s);
-                const glCoordMatrix = getGlCoordMatrix(pitchWithMap, rotateWithMap, this.transform, s);
-                const translation = translatePosition(this.transform, tile, translate, translateAnchor);
-                const sizeEval = evaluateSizeForZoom(bucket.textSizeData, zoom);
-
-                if (viewChanged) {
-                    if (hasVariablePlacement && bucket.hasTextData()) {
-                        const tileScale = Math.pow(2, zoom - tile.tileID.overscaledZ);
-                        const elevFn = getElevation ? (x: number, y: number) => getElevation(coord, x, y) : undefined;
-                        updateVariableAnchorsForTextBucket(
-                            bucket,
-                            rotateWithMap,
-                            pitchWithMap,
-                            variableOffsets,
-                            this.transform,
-                            pitchedLabelPlaneMatrix,
-                            tileScale,
-                            sizeEval,
-                            translation,
-                            coord.toUnwrapped(),
-                            elevFn,
-                            heightAnchorGround
-                        );
-                        dynamicChanged = true;
+                    // Grouped style layers share geometry but have separate data-driven paint arrays.
+                    const paintConfig = bucket[kind].programConfigurations.get(layer.id);
+                    const extractionKey = paintConfig ?? bucket[kind];
+                    let extracted = this._extractedBuckets.get(extractionKey);
+                    if (!extracted) {
+                        extracted = extractBucketData(bucket, layer.id, kind);
+                        this._extractedBuckets.set(extractionKey, extracted);
                     }
-                    if (alongLine) {
-                        const pitchedLabelPlaneMatrixInverse = mat4.create();
-                        fastInvertTransformMat4(pitchedLabelPlaneMatrixInverse, pitchedLabelPlaneMatrix);
-                        const elevFn = getElevation ? (x: number, y: number) => getElevation(coord, x, y) : undefined;
-                        const rotateToLine = rotationAlignment === 'map';
-                        updateLineLabels(
-                            bucket,
-                            null as any,
-                            this.transform,
-                            true,
-                            pitchedLabelPlaneMatrix,
-                            pitchedLabelPlaneMatrixInverse,
-                            pitchWithMap,
-                            keepUpright,
-                            rotateToLine,
-                            coord.toUnwrapped(),
-                            translation,
-                            elevFn
-                        );
-                        dynamicChanged = true;
+                    if (extracted.quadCount === 0) continue;
+
+                    let pickId = this._pickIds.get(bucket);
+                    if (!pickId) {
+                        pickId = this._nextPickId++;
+                        this._pickIds.set(bucket, pickId);
                     }
+
+                    const s = pixelsToTileUnits(tile, 1, zoom);
+                    const pitchedLabelPlaneMatrix = getPitchedLabelPlaneMatrix(rotateWithMap, this.transform, s);
+                    const glCoordMatrix = getGlCoordMatrix(pitchWithMap, rotateWithMap, this.transform, s);
+                    const translation = translatePosition(this.transform, tile, translate, translateAnchor);
+                    const sizeEval = evaluateSizeForZoom((kind === 'icon' ? bucket.iconSizeData : bucket.textSizeData), zoom);
+
+                    if (viewChanged) {
+                        if (kind === 'text' && hasVariablePlacement && bucket.hasTextData()) {
+                            const tileScale = Math.pow(2, zoom - tile.tileID.overscaledZ);
+                            const elevFn = getElevation ? (x: number, y: number) => getElevation(coord, x, y) : undefined;
+                            updateVariableAnchorsForTextBucket(
+                                bucket,
+                                rotateWithMap,
+                                pitchWithMap,
+                                variableOffsets,
+                                this.transform,
+                                pitchedLabelPlaneMatrix,
+                                tileScale,
+                                sizeEval,
+                                translation,
+                                coord.toUnwrapped(),
+                                elevFn,
+                                heightAnchorGround
+                            );
+                            dynamicChanged = true;
+                        }
+                        if (alongLine) {
+                            const pitchedLabelPlaneMatrixInverse = mat4.create();
+                            fastInvertTransformMat4(pitchedLabelPlaneMatrixInverse, pitchedLabelPlaneMatrix);
+                            const elevFn = getElevation ? (x: number, y: number) => getElevation(coord, x, y) : undefined;
+                            const rotateToLine = rotationAlignment === 'map';
+                            updateLineLabels(
+                                bucket,
+                                null as any,
+                                this.transform,
+                                kind === 'text',
+                                pitchedLabelPlaneMatrix,
+                                pitchedLabelPlaneMatrixInverse,
+                                pitchWithMap,
+                                keepUpright,
+                                rotateToLine,
+                                coord.toUnwrapped(),
+                                translation,
+                                elevFn
+                            );
+                            dynamicChanged = true;
+                        }
+                    }
+
+                    const binders = paintConfig?.binders ?? {};
+                    const lp = pitchedLabelPlaneMatrix;
+                    const cm = glCoordMatrix;
+                    const segments = bucket[kind].segments.get();
+
+                    items.push({
+                        layerId: layer.id,
+                        layerOrder,
+                        tileID: coord,
+                        kind,
+                        tileUid: kind === 'icon' ? -tile.uid - 1 : tile.uid,
+                        glyphAtlasImage: atlas,
+                        bucket,
+                        extracted,
+                        segments,
+                        hasSortKey: hasSortKey && bucket.canOverlap,
+                        sortFeaturesByY: bucket.sortFeaturesByY && bucket.canOverlap && segments.length === 1,
+                        sizeKind: (kind === 'icon' ? bucket.iconSizeData : bucket.textSizeData).kind,
+                        uSize: sizeEval.uSize,
+                        uSizeT: sizeEval.uSizeT,
+                        pitchWithMap,
+                        rotateWithMap,
+                        rotateInShader,
+                        alongLine,
+                        shaderVariableAnchor: hasVariablePlacement && kind === 'text',
+                        heightAnchorGround,
+                        hasHalo,
+                        isGlyphOverlap,
+                        pitchedScale: pitchedTextRescaling,
+                        symbolFadeChange,
+                        translation,
+                        labelPlaneMat2: [lp[0], lp[1], lp[4], lp[5]],
+                        coordMat2: [cm[0], cm[1], cm[4], cm[5]],
+                        fillColorUniform,
+                        haloColorUniform,
+                        opacityUniform,
+                        haloWidthUniform,
+                        haloBlurUniform,
+                        fillColorT: getBinderCompositeT(binders[`${kind}-color`], zoom),
+                        haloColorT: getBinderCompositeT(binders[`${kind}-halo-color`], zoom),
+                        opacityT: getBinderCompositeT(binders[`${kind}-opacity`], zoom),
+                        haloWidthT: getBinderCompositeT(binders[`${kind}-halo-width`], zoom),
+                        haloBlurT: getBinderCompositeT(binders[`${kind}-halo-blur`], zoom),
+                        pickId
+                    });
                 }
-
-                const binders = bucket.text.programConfigurations.get(layer.id)?.binders ?? {};
-                const lp = pitchedLabelPlaneMatrix;
-                const cm = glCoordMatrix;
-                const segments = bucket.text.segments.get();
-
-                items.push({
-                    layerId: layer.id,
-                    layerOrder,
-                    tileID: coord,
-                    tileUid: tile.uid,
-                    glyphAtlasImage: tile.glyphAtlasImage,
-                    bucket,
-                    extracted,
-                    segments,
-                    hasSortKey: hasSortKey && bucket.canOverlap,
-                    sortFeaturesByY: bucket.sortFeaturesByY && bucket.canOverlap && segments.length === 1,
-                    sizeKind: bucket.textSizeData.kind,
-                    uSize: sizeEval.uSize,
-                    uSizeT: sizeEval.uSizeT,
-                    pitchWithMap,
-                    rotateWithMap,
-                    rotateInShader,
-                    alongLine,
-                    shaderVariableAnchor: hasVariablePlacement,
-                    heightAnchorGround,
-                    hasHalo,
-                    isGlyphOverlap,
-                    pitchedScale: pitchedTextRescaling,
-                    symbolFadeChange,
-                    translation,
-                    labelPlaneMat2: [lp[0], lp[1], lp[4], lp[5]],
-                    coordMat2: [cm[0], cm[1], cm[4], cm[5]],
-                    fillColorUniform,
-                    haloColorUniform,
-                    opacityUniform,
-                    haloWidthUniform,
-                    haloBlurUniform,
-                    fillColorT: getBinderCompositeT(binders['text-color'], zoom),
-                    haloColorT: getBinderCompositeT(binders['text-halo-color'], zoom),
-                    opacityT: getBinderCompositeT(binders['text-opacity'], zoom),
-                    haloWidthT: getBinderCompositeT(binders['text-halo-width'], zoom),
-                    haloBlurT: getBinderCompositeT(binders['text-halo-blur'], zoom),
-                    pickId
-                });
             }
         }
 

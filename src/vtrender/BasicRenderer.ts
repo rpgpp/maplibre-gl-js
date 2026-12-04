@@ -1044,7 +1044,7 @@ class BasicRenderer extends Evented {
     getVisibleSources(zoom?: number): string[] {
     // list of sources with style layers that are visible, optionaly using the zoom to refine the visibility
         return Object.keys(this._style.sourceCaches).filter(
-            (s) => this.getLayersVisible(this.painter._filterForZoom, s).length > 0
+            (s) => this.getLayersVisible(zoom ?? this.painter._filterForZoom, s).length > 0
         );
     }
 
@@ -1147,7 +1147,8 @@ class BasicRenderer extends Evented {
         ctx: CanvasRenderingContext2D,
         drawSpec: BasicRendererDrawSpec,
         tilesSpec: BasicRendererTileSpec[],
-        next: BasicRendererRenderCallback
+        next: BasicRendererRenderCallback,
+        displayZoom: number = tilesSpec[0]?.z
     ): BasicRendererRenderRef {
         // drawSpec has {destLeft,destTop,srcLeft,srcTop,width,height}
         // tilesSpec is an array of: {sourceName,z,x,y,left,top,size}
@@ -1166,7 +1167,7 @@ class BasicRenderer extends Evented {
         ({drawSpec, tilesSpec} = this._canonicalizeSpec(tilesSpec, drawSpec));
         // console.log("renderTiles", drawSpec, tilesSpec);
 
-        const tileSetID = this._tileSpecToString(tilesSpec);
+        const tileSetID = displayZoom + "/" + this._tileSpecToString(tilesSpec);
         const consumer = {ctx, drawSpec, tilesSpec, next};
 
         // See if the tile set is already pending render, if so we don't need to do much...
@@ -1188,7 +1189,7 @@ class BasicRenderer extends Evented {
             tileSetID,
             renderId,
             tiles: tilesSpec.map((s) => {
-                const tileID = new OverscaledTileID(s.z, 0, s.z, s.x, s.y);
+                const tileID = new OverscaledTileID(Math.max(displayZoom, s.z), 0, s.z, s.x, s.y);
                 const sourceCaches: any = this._style.sourceCaches[s.source];
                 return sourceCaches.acquireTile(tileID, s.size); // includes .uses++
             }),
@@ -1293,7 +1294,7 @@ class BasicRenderer extends Evented {
                             }
                         );
 
-                        this.transform.setZoom(tilesSpec[0].z);
+                        this.transform.setZoom(displayZoom);
 
                         const fadeDuration = 0;
                         const zoom = this.transform.zoom;
